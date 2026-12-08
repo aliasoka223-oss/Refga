@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">رفيق الشيخ</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_books">الكتب</string>
+    <string name="nav_series">الدروس العامة</string>
+    <string name="nav_record">التسجيل</string>
+    <string name="nav_files">الملفات</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="recording_channel_name">التسجيل الصوتي في الخلفية</string>
+    <string name="recording_channel_description">إشعار مستمر أثناء تسجيل الدرس الصوتي</string>
+</resources>

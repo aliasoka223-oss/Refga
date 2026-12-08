@@ -1,0 +1,6 @@
+{
+  "name": "رفيق الشيخ",
+  "description": "تطبيق محلي دون إنترنت لتنظيم الكتب والدروس العامة والتسجيلات الصوتية والمرئية للشيخ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
