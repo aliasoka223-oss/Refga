@@ -27,12 +27,13 @@ jobs:
       - name: Prepare debug keystore and gradlew permissions
         run: |
           chmod +x gradlew
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          KEYSTORE_PATH="${{ github.workspace }}/debug.keystore"
+          if [ ! -s "$KEYSTORE_PATH" ] && [ -f "${{ github.workspace }}/debug.keystore.base64" ]; then
+            base64 -d "${{ github.workspace }}/debug.keystore.base64" > "$KEYSTORE_PATH"
           fi
-          if [ ! -s debug.keystore ]; then
+          if [ ! -s "$KEYSTORE_PATH" ]; then
             keytool -genkeypair -noprompt \
-              -keystore debug.keystore \
+              -keystore "$KEYSTORE_PATH" \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -41,9 +42,15 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          test -f "$KEYSTORE_PATH" && test -s "$KEYSTORE_PATH"
+          echo "Verified debug keystore at: $KEYSTORE_PATH"
+          ls -lh "$KEYSTORE_PATH"
 
       - name: Run Robolectric tests and build APK
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+          test -f "${{ github.workspace }}/app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "${{ github.workspace }}/app/build/outputs/apk/debug/app-debug.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
