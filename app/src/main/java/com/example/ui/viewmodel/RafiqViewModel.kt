@@ -725,6 +725,62 @@ class RafiqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveRecordedVideoLecture(
+        draftFile: File,
+        title: String,
+        notes: String,
+        linkedBookId: String?,
+        linkedSeriesId: String?,
+        recordedDurationMs: Long,
+        explicitTargetUri: Uri? = null,
+        onResult: (Result<VideoLectureEntity>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val (extractedDur, _) = storageManager.extractMediaMetadata(Uri.fromFile(draftFile))
+                val finalDurationMs = if (extractedDur > 0L) extractedDur else recordedDurationMs
+                val displayStamp = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date())
+                val fileStamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                val cleanTitle = title.trim().ifBlank { "محاضرة مرئية $displayStamp" }
+                val preferredName = "${RafiqRepository.sanitizeFileName(cleanTitle)}_$fileStamp.mp4"
+
+                val saved = storageManager.saveRecordedVideoToPublicFolder(
+                    sourceFile = draftFile,
+                    fileName = preferredName,
+                    treeUriString = settings.value.storageTreeUri,
+                    explicitTargetUri = explicitTargetUri
+                )
+
+                val book = linkedBookId?.let { repository.getBookById(it) }
+                val ser = if (book == null) linkedSeriesId?.let { repository.getSeriesById(it) } else null
+
+                val entity = VideoLectureEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = cleanTitle,
+                    dateMillis = System.currentTimeMillis(),
+                    notes = notes.trim(),
+                    fileName = saved.fileName,
+                    uriString = saved.uriString,
+                    relativeFolder = saved.displayFolder,
+                    mimeType = "video/mp4",
+                    durationMs = finalDurationMs,
+                    sizeBytes = saved.sizeBytes,
+                    linkedBookId = book?.id,
+                    linkedSeriesId = ser?.id
+                )
+                repository.saveVideoLecture(entity)
+                runCatching { draftFile.delete() }
+                refreshFilesAndUsage()
+                _messages.tryEmit("تم حفظ المحاضرة المرئية في ${saved.displayFolder}")
+                entity
+            }
+            result.onFailure { err ->
+                _messages.tryEmit("تعذر حفظ المحاضرة المرئية: ${err.localizedMessage ?: "خطأ غير متوقع"}")
+            }
+            onResult(result)
+        }
+    }
+
     fun updateVideoLecture(lecture: VideoLectureEntity) {
         viewModelScope.launch {
             repository.updateVideoLecture(lecture)

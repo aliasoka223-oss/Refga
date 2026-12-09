@@ -1,13 +1,21 @@
 package com.example.storage
 
+import android.Manifest
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.data.local.PostEntity
 import com.example.data.local.RecordingEntity
@@ -60,6 +68,13 @@ data class VerifiedRestorePackage(
     val restoredMediaCount: Int
 )
 
+data class SavedPublicVideoResult(
+    val uriString: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val displayFolder: String
+)
+
 class RafiqStorageManager(private val context: Context) {
 
     companion object {
@@ -83,6 +98,18 @@ class RafiqStorageManager(private val context: Context) {
 
     fun getPendingRecordingsDir(): File {
         return File(context.filesDir, "active_recordings").apply { if (!exists()) mkdirs() }
+    }
+
+    fun getPendingVideoDir(): File {
+        return File(context.filesDir, "pending_video_recordings").apply { if (!exists()) mkdirs() }
+    }
+
+    fun getAvailableStorageBytes(targetDir: File = context.filesDir): Long {
+        return runCatching {
+            val checkPath = if (targetDir.exists()) targetDir else context.filesDir
+            val stat = StatFs(checkPath.absolutePath)
+            if (stat.totalBytes > 0L) stat.availableBytes else Long.MAX_VALUE
+        }.getOrDefault(Long.MAX_VALUE)
     }
 
     fun listIncompletePendingRecordings(excludeFilePath: String? = null): List<PendingIncompleteRecording> {
@@ -270,6 +297,170 @@ class RafiqStorageManager(private val context: Context) {
 
         MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
         return@withContext Triple(Uri.fromFile(destFile).toString(), destFile.name, destFile.length())
+    }
+
+    suspend fun saveRecordedVideoToPublicFolder(
+        sourceFile: File,
+        fileName: String,
+        treeUriString: String?,
+        explicitTargetUri: Uri? = null
+    ): SavedPublicVideoResult = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw IllegalStateException("ملف الفيديو المصوّر غير موجود أو فارغ")
+        }
+
+        val requiredBytes = sourceFile.length() + 4L * 1024L * 1024L
+        val availableBytes = getAvailableStorageBytes(
+            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        )
+        if (availableBytes < requiredBytes) {
+            throw IllegalStateException("مساحة التخزين غير كافية لإتمام الحفظ؛ فرّغ مساحة ثم أعد المحاولة دون فقدان التسجيل.")
+        }
+
+        val cleanName = ensureExtension(sanitize(fileName), "video/mp4")
+
+        if (explicitTargetUri != null) {
+            context.contentResolver.openOutputStream(explicitTargetUri)?.use { rawOut ->
+                BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
+                    BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { out ->
+                        input.copyTo(out, bufferSize = STREAM_BUFFER_SIZE)
+                    }
+                }
+            } ?: throw IllegalStateException("تعذر الكتابة إلى المجلد المحدد")
+            if (!verifyUriExistsAndReadable(explicitTargetUri.toString())) {
+                throw IllegalStateException("فشل التحقق من قراءة ملف الفيديو بعد الحفظ")
+            }
+            val size = queryUriSize(explicitTargetUri).takeIf { it > 0L } ?: sourceFile.length()
+            return@withContext SavedPublicVideoResult(
+                uriString = explicitTargetUri.toString(),
+                fileName = queryDisplayName(explicitTargetUri) ?: cleanName,
+                sizeBytes = size,
+                displayFolder = "$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER"
+            )
+        }
+
+        val treeUri = parseValidTreeUri(treeUriString)
+        if (treeUri != null) {
+            val safUri = runCatching {
+                val targetDirUri = resolveRelativeSafDir(treeUri, VIDEO_LECTURES_FOLDER)
+                if (targetDirUri != null) {
+                    val uniqueName = resolveUniqueSafFileName(treeUri, targetDirUri, cleanName)
+                    val docUri = DocumentsContract.createDocument(
+                        context.contentResolver,
+                        targetDirUri,
+                        "video/mp4",
+                        uniqueName
+                    )
+                    if (docUri != null) {
+                        context.contentResolver.openOutputStream(docUri)?.use { rawOut ->
+                            BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
+                                BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { out ->
+                                    input.copyTo(out, bufferSize = STREAM_BUFFER_SIZE)
+                                }
+                            }
+                        } ?: throw IllegalStateException("تعذر فتح ملف الوجهة")
+                        if (verifyUriExistsAndReadable(docUri.toString())) {
+                            val size = queryUriSize(docUri).takeIf { it > 0L } ?: sourceFile.length()
+                            SavedPublicVideoResult(
+                                uriString = docUri.toString(),
+                                fileName = uniqueName,
+                                sizeBytes = size,
+                                displayFolder = "$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER"
+                            )
+                        } else {
+                            runCatching { DocumentsContract.deleteDocument(context.contentResolver, docUri) }
+                            null
+                        }
+                    } else null
+                } else null
+            }.getOrNull()
+
+            if (safUri != null) return@withContext safUri
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val publicRelativePath = "${Environment.DIRECTORY_MOVIES}/$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER"
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, cleanName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, publicRelativePath)
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val mediaUri = context.contentResolver.insert(collection, values)
+                ?: throw IllegalStateException("تعذر إنشاء ملف الفيديو في مجلد التخزين العام")
+
+            try {
+                context.contentResolver.openOutputStream(mediaUri)?.use { rawOut ->
+                    BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { out ->
+                            input.copyTo(out, bufferSize = STREAM_BUFFER_SIZE)
+                        }
+                    }
+                } ?: throw IllegalStateException("تعذر الكتابة إلى ملف الفيديو في مجلد التخزين العام")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                context.contentResolver.update(mediaUri, doneValues, null, null)
+
+                if (!verifyUriExistsAndReadable(mediaUri.toString())) {
+                    throw IllegalStateException("فشل التحقق من ملف الفيديو المحفوظ")
+                }
+                val finalSize = queryUriSize(mediaUri).takeIf { it > 0L } ?: sourceFile.length()
+                val actualName = queryDisplayName(mediaUri) ?: cleanName
+                return@withContext SavedPublicVideoResult(
+                    uriString = mediaUri.toString(),
+                    fileName = actualName,
+                    sizeBytes = finalSize,
+                    displayFolder = "$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER (${Environment.DIRECTORY_MOVIES})"
+                )
+            } catch (e: Exception) {
+                runCatching { context.contentResolver.delete(mediaUri, null, null) }
+                throw IllegalStateException(
+                    e.localizedMessage ?: "فشل حفظ الفيديو في مجلد التخزين العام (تأكد من توفر مساحة كافية)",
+                    e
+                )
+            }
+        }
+
+        val hasLegacyWrite = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasLegacyWrite) {
+            throw SecurityException("يتطلب الحفظ في المجلد العام إذن التخزين أو اختيار مجلد عبر النظام")
+        }
+
+        @Suppress("DEPRECATION")
+        val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        val publicDir = File(moviesDir, "$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER").apply {
+            if (!exists() && !mkdirs()) {
+                throw IllegalStateException("تعذر إنشاء مجلد $ROOT_FOLDER/$VIDEO_LECTURES_FOLDER في التخزين العام")
+            }
+        }
+        val destFile = resolveUniqueLocalFile(publicDir, cleanName)
+        try {
+            BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
+                BufferedOutputStream(FileOutputStream(destFile), STREAM_BUFFER_SIZE).use { output ->
+                    input.copyTo(output, bufferSize = STREAM_BUFFER_SIZE)
+                }
+            }
+            if (!destFile.exists() || destFile.length() <= 0L) {
+                throw IllegalStateException("تعذر التحقق من حجم ملف الفيديو المحفوظ")
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf("video/mp4"), null)
+            return@withContext SavedPublicVideoResult(
+                uriString = Uri.fromFile(destFile).toString(),
+                fileName = destFile.name,
+                sizeBytes = destFile.length(),
+                displayFolder = "$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER (${Environment.DIRECTORY_MOVIES})"
+            )
+        } catch (e: Exception) {
+            runCatching { if (destFile.exists()) destFile.delete() }
+            throw IllegalStateException(e.localizedMessage ?: "فشل حفظ الفيديو في مجلد التخزين العام", e)
+        }
     }
 
     fun verifyUriExistsAndReadable(uriString: String): Boolean {
@@ -609,6 +800,60 @@ class RafiqStorageManager(private val context: Context) {
                             relativePath = childRel
                         )
                     )
+                }
+            }
+        }
+
+        if (relativePath == VIDEO_LECTURES_FOLDER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Video.Media._ID,
+                    MediaStore.Video.Media.DISPLAY_NAME,
+                    MediaStore.Video.Media.MIME_TYPE,
+                    MediaStore.Video.Media.SIZE,
+                    MediaStore.Video.Media.DATE_MODIFIED,
+                    MediaStore.Video.Media.RELATIVE_PATH
+                )
+                val selection = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
+                val args = arrayOf("%$ROOT_FOLDER/$VIDEO_LECTURES_FOLDER%")
+                context.contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    val idIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                    val nameIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                    val mimeIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
+                    val sizeIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                    val modIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+                    while (c.moveToNext()) {
+                        val name = c.getString(nameIdx) ?: continue
+                        val key = "false:$name"
+                        if (!seenKeys.contains(key)) {
+                            seenKeys.add(key)
+                            val mediaId = c.getLong(idIdx)
+                            val uri = Uri.withAppendedPath(
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                mediaId.toString()
+                            )
+                            val mime = c.getString(mimeIdx) ?: "video/mp4"
+                            val size = if (c.isNull(sizeIdx)) 0L else c.getLong(sizeIdx)
+                            val modMillis = if (c.isNull(modIdx)) 0L else c.getLong(modIdx) * 1000L
+                            results.add(
+                                StorageFileItem(
+                                    name = name,
+                                    uriString = uri.toString(),
+                                    isDirectory = false,
+                                    mimeType = mime,
+                                    sizeBytes = size,
+                                    lastModified = modMillis,
+                                    relativePath = "$VIDEO_LECTURES_FOLDER/$name"
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }

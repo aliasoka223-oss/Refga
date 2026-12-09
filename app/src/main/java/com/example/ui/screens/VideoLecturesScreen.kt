@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +77,7 @@ fun VideoLecturesScreen(
     series: List<SeriesEntity>,
     storageManager: RafiqStorageManager,
     onBack: () -> Unit,
+    onOpenCameraCapture: () -> Unit,
     onImportVideo: (uri: Uri, title: String, notes: String, bookId: String?, seriesId: String?) -> Unit,
     onUpdateVideo: (VideoLectureEntity) -> Unit,
     onDeleteVideoMetadataOnly: (String) -> Unit,
@@ -128,10 +131,40 @@ fun VideoLecturesScreen(
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         Text(
-                            text = "استيراد فيديوهات الهاتف بنسخ آمن دون حذف الأصل وتشغيلها بسلاسة دون تحميلها كاملة في الذاكرة.",
+                            text = "تصوير المحاضرات مباشرة بالكاميرا مع الصوت بجودة 480p أو 720p أو استيراد فيديوهات الهاتف بنسخ آمن دون حذف الأصل.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
+                    }
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onOpenCameraCapture,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("record_new_video_button")
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("تصوير محاضرة جديدة")
+                    }
+                    FilledTonalButton(
+                        onClick = { showImportDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("import_video_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("استيراد فيديو")
                     }
                 }
             }
@@ -182,6 +215,13 @@ fun VideoLecturesScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (video.relativeFolder.isNotBlank()) {
+                                        Text(
+                                            text = "المجلد: ${video.relativeFolder}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                             if (video.notes.isNotBlank()) {

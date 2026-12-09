@@ -65,6 +65,7 @@ import com.example.ui.screens.RecordingScreen
 import com.example.ui.screens.SeriesDetailScreen
 import com.example.ui.screens.SeriesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VideoCaptureScreen
 import com.example.ui.screens.VideoLecturesScreen
 import com.example.ui.theme.RafiqAlSheikhTheme
 import com.example.ui.viewmodel.RafiqViewModel
@@ -76,6 +77,7 @@ object Routes {
     const val SERIES = "series"
     const val FILES = "files"
     const val VIDEO_LECTURES = "video_lectures"
+    const val VIDEO_CAMERA = "video_camera"
     const val POSTS = "posts"
     const val SETTINGS = "settings"
     const val BOOK_DETAIL = "book_detail/{bookId}"
@@ -472,11 +474,37 @@ fun RafiqAppRoot(viewModel: RafiqViewModel) {
                                 series = series,
                                 storageManager = viewModel.storageManager,
                                 onBack = { navController.popBackStack() },
+                                onOpenCameraCapture = { navController.navigate(Routes.VIDEO_CAMERA) },
                                 onImportVideo = { uri, title, notes, bookId, seriesId ->
                                     viewModel.importVideoLecture(uri, title, notes, bookId, seriesId)
                                 },
                                 onUpdateVideo = { viewModel.updateVideoLecture(it) },
                                 onDeleteVideoMetadataOnly = { viewModel.deleteVideoLectureMetadataOnly(it) }
+                            )
+                        }
+
+                        composable(Routes.VIDEO_CAMERA) {
+                            VideoCaptureScreen(
+                                books = books,
+                                series = series,
+                                storageManager = viewModel.storageManager,
+                                onBack = { navController.popBackStack() },
+                                onSaveRecordedVideo = { draftFile, title, notes, bookId, seriesId, durationMs, explicitUri, onResult ->
+                                    viewModel.saveRecordedVideoLecture(
+                                        draftFile = draftFile,
+                                        title = title,
+                                        notes = notes,
+                                        linkedBookId = bookId,
+                                        linkedSeriesId = seriesId,
+                                        recordedDurationMs = durationMs,
+                                        explicitTargetUri = explicitUri
+                                    ) { saveResult ->
+                                        onResult(saveResult.map { Unit })
+                                        if (saveResult.isSuccess) {
+                                            navController.popBackStack()
+                                        }
+                                    }
+                                }
                             )
                         }
 

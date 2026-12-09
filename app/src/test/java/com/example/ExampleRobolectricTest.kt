@@ -28,7 +28,11 @@ import com.example.data.repository.RafiqRepository
 import com.example.recording.AudioRecordingService
 import com.example.recording.RecordingStateHolder
 import com.example.recording.RecordingTarget
+import com.example.recording.VideoQualityOption
+import com.example.recording.isRecoverableVideoError
+import com.example.recording.mapVideoFinalizeErrorToArabic
 import com.example.storage.RafiqStorageManager
+import androidx.camera.video.VideoRecordEvent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -456,6 +460,8 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("quick_open_videos").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("video_lectures_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("record_new_video_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("import_video_button").assertIsDisplayed()
         composeRule.onNodeWithTag("videos_back").performClick()
         composeRule.waitForIdle()
 
@@ -472,5 +478,50 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("home_settings_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun `video capture options error protection and public save validation`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = RafiqStorageManager(context)
+
+        // Default quality option is 480p and 720p is available
+        assertEquals(VideoQualityOption.SD_480P, VideoQualityOption.entries.first())
+        assertEquals("480p", VideoQualityOption.SD_480P.shortLabel)
+        assertEquals("720p", VideoQualityOption.HD_720P.shortLabel)
+
+        // Interruption / low-storage error protection flags
+        assertTrue(isRecoverableVideoError(VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE))
+        assertTrue(isRecoverableVideoError(VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE))
+        assertFalse(isRecoverableVideoError(VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA))
+        assertNotNull(mapVideoFinalizeErrorToArabic(VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE))
+
+        // Saving missing/empty draft throws clearly instead of writing 0-byte record
+        val missingDraft = File(storage.getPendingVideoDir(), "missing_${System.nanoTime()}.mp4")
+        var failedOnMissing = false
+        try {
+            storage.saveRecordedVideoToPublicFolder(missingDraft, "محاضرة_مفقودة.mp4", null)
+        } catch (_: IllegalStateException) {
+            failedOnMissing = true
+        }
+        assertTrue(failedOnMissing)
+
+        // Valid draft saves cleanly and verifies readable output
+        val validDraft = File(storage.getPendingVideoDir(), "draft_${System.nanoTime()}.mp4").apply {
+            writeBytes(ByteArray(8192) { (it % 120).toByte() })
+        }
+        val destOut = File(context.cacheDir, "saved_public_${System.nanoTime()}.mp4")
+        val saved = storage.saveRecordedVideoToPublicFolder(
+            sourceFile = validDraft,
+            fileName = "محاضرة_تفسير.mp4",
+            treeUriString = null,
+            explicitTargetUri = Uri.fromFile(destOut)
+        )
+        assertEquals(validDraft.length(), saved.sizeBytes)
+        assertTrue(storage.verifyUriExistsAndReadable(saved.uriString))
+        assertTrue(saved.displayFolder.contains(RafiqStorageManager.VIDEO_LECTURES_FOLDER))
+
+        validDraft.delete()
+        destOut.delete()
     }
 }
